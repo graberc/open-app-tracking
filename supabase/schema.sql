@@ -2,8 +2,8 @@
 --
 -- What this creates
 --   tracking.events          every event, keyed by a random install ID (no names, no emails)
---   tracking.install_owners  which account an install ID belongs to; only admins can read it, through
---                            tracking_installs_for_user(), to look into one person's bug report
+--   tracking.bug_reports     reports people choose to send; only a report links an install ID to an account,
+--                            so admins can look into that person's recent events for that bug
 --   tracking.admins          who may open the dashboard (add your own auth user id)
 --   public.tracking_send()   the one function apps call to send a batch
 --   public.tracking_*()      dashboard functions, admins only
@@ -33,19 +33,25 @@ create index if not exists events_happened_idx on tracking.events (happened_at);
 create index if not exists events_install_idx on tracking.events (install_id, received_at);
 create index if not exists events_name_idx on tracking.events (name, happened_at);
 
-create table if not exists tracking.install_owners (
-  install_id  uuid primary key,
-  user_id     uuid not null,
-  linked_at   timestamptz not null default now()
+-- Bug reports are opt-in: an install is linked to an account only when its user sends a report.
+create table if not exists tracking.bug_reports (
+  id           bigint generated always as identity primary key,
+  install_id   uuid not null,
+  user_id      uuid not null,
+  message      text not null check (length(message) between 1 and 2000),
+  app_version  text check (length(app_version) <= 24),
+  os           text check (length(os) <= 24),
+  created_at   timestamptz not null default now()
 );
-create index if not exists install_owners_user_idx on tracking.install_owners (user_id);
+create index if not exists bug_reports_created_idx on tracking.bug_reports (created_at);
+create index if not exists bug_reports_user_idx on tracking.bug_reports (user_id);
 
 create table if not exists tracking.admins (
   user_id uuid primary key
 );
 
 alter table tracking.events enable row level security;
-alter table tracking.install_owners enable row level security;
+alter table tracking.bug_reports enable row level security;
 alter table tracking.admins enable row level security;
 
 -- Apps send batches here. Anyone with the publishable key may call it, so it checks everything it is given:
@@ -76,18 +82,38 @@ begin
          case when x.at between now() - interval '7 days' and now() + interval '1 hour' then x.at else now() end
   from jsonb_to_recordset(events) as x(name text, screen text, value double precision, props jsonb, at timestamptz)
   where x.name ~ '^[a-z][a-z0-9_]{0,47}$';
-
-  -- Signed in: remember whose install this is, in the locked table (the latest account to use it wins).
-  if auth.uid() is not null then
-    insert into tracking.install_owners (install_id, user_id) values (install, auth.uid())
-    on conflict (install_id) do update set user_id = excluded.user_id, linked_at = now()
-    where tracking.install_owners.user_id is distinct from excluded.user_id;
-  end if;
+  -- Events are never linked to an account here, even when the caller is signed in. Only a bug report links them.
 end;
 $$;
 
 revoke all on function public.tracking_send(uuid, jsonb, text, text) from public;
 grant execute on function public.tracking_send(uuid, jsonb, text, text) to anon, authenticated;
+
+-- A signed-in person sends a bug report. This, and only this, links their install ID to their account, so an
+-- admin can look at what happened on that install around the bug. At most 20 reports an account a day.
+create or replace function public.tracking_bug_report(install uuid, message text, app_version text default null, os text default null)
+returns bigint
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare new_id bigint;
+begin
+  if auth.uid() is null then raise exception 'sign in to send a bug report'; end if;
+  if install is null or coalesce(length(trim(message)), 0) = 0 then raise exception 'say what went wrong'; end if;
+  if (select count(*) from tracking.bug_reports b
+        where b.user_id = auth.uid() and b.created_at > now() - interval '1 day') >= 20 then
+    raise exception 'too many reports today';
+  end if;
+  insert into tracking.bug_reports (install_id, user_id, message, app_version, os)
+  values (install, auth.uid(), left(trim(message), 2000), left(tracking_bug_report.app_version, 24), left(tracking_bug_report.os, 24))
+  returning id into new_id;
+  return new_id;
+end;
+$$;
+
+revoke all on function public.tracking_bug_report(uuid, text, text, text) from public;
+grant execute on function public.tracking_bug_report(uuid, text, text, text) to authenticated;
 
 create or replace function public.tracking_is_admin()
 returns boolean
@@ -115,7 +141,7 @@ begin
     'since', since,
     'installs', (select count(distinct install_id) from ev),
     'events', (select count(*) from ev),
-    'signed_in_installs', (select count(distinct ev.install_id) from ev join tracking.install_owners o using (install_id)),
+    'bug_reports', (select count(*) from tracking.bug_reports b where b.created_at >= since),
     'daily', coalesce((select jsonb_agg(d order by d.day) from (
         select date_trunc('day', happened_at)::date as day, count(distinct install_id) as installs, count(*) as events
         from ev group by 1) d), '[]'::jsonb),
@@ -139,9 +165,9 @@ begin
 end;
 $$;
 
--- Looking into one person's bug: the install IDs their account has used. Admins only.
-create or replace function public.tracking_installs_for_user(email text)
-returns table (install_id uuid, linked_at timestamptz, last_seen timestamptz, events bigint)
+-- Bug reports people sent, newest first, with who sent them. Admins only.
+create or replace function public.tracking_bug_reports(days int default 90)
+returns table (id bigint, created_at timestamptz, email text, message text, install_id uuid, app_version text, os text)
 language plpgsql
 stable
 security definer
@@ -150,17 +176,15 @@ as $$
 begin
   if not public.tracking_is_admin() then raise exception 'not allowed'; end if;
   return query
-    select o.install_id, o.linked_at, max(e.happened_at), count(e.id)
-    from auth.users u
-    join tracking.install_owners o on o.user_id = u.id
-    left join tracking.events e on e.install_id = o.install_id
-    where lower(u.email) = lower(tracking_installs_for_user.email)
-    group by o.install_id, o.linked_at
-    order by max(e.happened_at) desc nulls last;
+    select b.id, b.created_at, u.email::text, b.message, b.install_id, b.app_version, b.os
+    from tracking.bug_reports b left join auth.users u on u.id = b.user_id
+    where b.created_at >= now() - make_interval(days => greatest(1, least(days, 400)))
+    order by b.created_at desc limit 500;
 end;
 $$;
 
--- One install's events, newest first. Admins only.
+-- One install's events, newest first. Admins only. Only installs that sent a bug report can be looked up, so the
+-- dashboard can't be used to follow anyone who didn't ask for help.
 create or replace function public.tracking_install_events(install uuid, max_rows int default 300)
 returns table (happened_at timestamptz, name text, screen text, value double precision, props jsonb,
                app_version text, os text)
@@ -171,6 +195,9 @@ set search_path = ''
 as $$
 begin
   if not public.tracking_is_admin() then raise exception 'not allowed'; end if;
+  if not exists (select 1 from tracking.bug_reports b where b.install_id = install) then
+    raise exception 'this install has not sent a bug report';
+  end if;
   return query
     select e.happened_at, e.name, e.screen, e.value, e.props, e.app_version, e.os
     from tracking.events e where e.install_id = install
@@ -196,11 +223,11 @@ $$;
 
 revoke all on function public.tracking_is_admin() from public;
 revoke all on function public.tracking_summary(int) from public;
-revoke all on function public.tracking_installs_for_user(text) from public;
+revoke all on function public.tracking_bug_reports(int) from public;
 revoke all on function public.tracking_install_events(uuid, int) from public;
 revoke all on function public.tracking_prune(int) from public;
 grant execute on function public.tracking_is_admin() to authenticated;
 grant execute on function public.tracking_summary(int) to authenticated;
-grant execute on function public.tracking_installs_for_user(text) to authenticated;
+grant execute on function public.tracking_bug_reports(int) to authenticated;
 grant execute on function public.tracking_install_events(uuid, int) to authenticated;
 grant execute on function public.tracking_prune(int) to authenticated;

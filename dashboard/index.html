@@ -70,9 +70,9 @@
       <div class="card"><h2>App versions</h2><table id="versions"></table></div>
     </div>
     <div class="card">
-      <h2>Look into one person's bug</h2>
-      <p class="small muted">Only for a bug report from that person. Finds the installs their account used, then that install's events.</p>
-      <form id="userForm"><input id="userEmail" type="email" placeholder="their account email" size="30" required><button>Find</button></form>
+      <h2>Bug reports</h2>
+      <p class="small muted">Reports people chose to send. Only a report links someone's events to their account, so you can see what happened around the bug.</p>
+      <div id="reports"></div>
       <div id="userOut" style="margin-top:10px"></div>
     </div>
     <p id="dashMsg" class="small err"></p>
@@ -107,7 +107,6 @@ async function start(sb) {
   $("signOut").onclick = async () => { await sb.auth.signOut(); location.reload(); };
   $("dash").hidden = false;
   $("days").onchange = () => load(sb);
-  $("userForm").onsubmit = (e) => { e.preventDefault(); findUser(sb); };
   load(sb);
 }
 
@@ -131,16 +130,16 @@ async function load(sb) {
   const { data, error } = await sb.rpc("tracking_summary", { days: Number($("days").value) });
   if (error) { $("dashMsg").textContent = error.message === "not allowed" ? "This account is not in tracking.admins." : error.message; return; }
   const d = data;
-  const share = d.installs ? Math.round(100 * d.signed_in_installs / d.installs) : 0;
   $("tiles").innerHTML = [
     ["Installs", num(d.installs)], ["Events", num(d.events)],
-    ["Signed in", `${share}%`], ["Busiest day", num(Math.max(0, ...d.daily.map((x) => x.installs)))],
+    ["Bug reports", num(d.bug_reports)], ["Busiest day", num(Math.max(0, ...d.daily.map((x) => x.installs)))],
   ].map(([k, v]) => `<div class="tile"><span class="small muted">${k}</span><b>${v}</b></div>`).join("");
   $("daily").innerHTML = bars(d.daily);
   $("events").innerHTML = rows(["Event", "Times", "Installs"], d.top_events.map((x) => [x.name, x.count, x.installs]));
   $("screens").innerHTML = rows(["Screen", "Opened", "Installs"], d.screens.filter((x) => x.opens > 0).map((x) => [x.screen, x.opens, x.installs]));
   $("timings").innerHTML = rows(["What", "Screen", "Loads", "Middle", "Slow"], d.timings.map((x) => [x.name, x.screen, x.n, x.p50, x.p90]));
   $("versions").innerHTML = rows(["Version", "Installs"], d.versions.map((x) => [x.app_version, x.installs]));
+  loadReports(sb);
 }
 
 function rows(head, body) {
@@ -164,17 +163,15 @@ function bars(daily) {
     <text x="${pad}" y="${h - 4}">${esc(first)}</text><text x="${w}" y="${h - 4}" text-anchor="end">${esc(last)}</text></svg>`;
 }
 
-async function findUser(sb) {
-  const out = $("userOut");
-  out.innerHTML = "";
-  const { data, error } = await sb.rpc("tracking_installs_for_user", { email: $("userEmail").value.trim() });
-  if (error) { out.innerHTML = `<p class="err small">${esc(error.message)}</p>`; return; }
-  if (!data.length) { out.innerHTML = `<p class="muted small">No installs linked to that account (they may not have signed in on the app, or turned off usage data).</p>`; return; }
-  out.innerHTML = `<table>${rows(["Install", "Last seen", "Events"], [])}</table>`;
-  const t = out.querySelector("table");
-  t.innerHTML = `<tr><th>Install</th><th>Last seen</th><th class="n">Events</th><th></th></tr>` + data.map((r) =>
-    `<tr><td><code>${esc(r.install_id.slice(0, 8))}</code></td><td>${esc(r.last_seen ? new Date(r.last_seen).toLocaleString() : "")}</td><td class="n">${num(r.events)}</td><td><button class="link" data-id="${esc(r.install_id)}">Show events</button></td></tr>`).join("");
-  t.querySelectorAll("button").forEach((b) => (b.onclick = () => showInstall(sb, b.dataset.id)));
+async function loadReports(sb) {
+  const box = $("reports");
+  const { data, error } = await sb.rpc("tracking_bug_reports", { days: Math.max(90, Number($("days").value)) });
+  if (error) { box.innerHTML = `<p class="err small">${esc(error.message)}</p>`; return; }
+  if (!data.length) { box.innerHTML = `<p class="muted small">No bug reports yet.</p>`; return; }
+  box.innerHTML = `<table><tr><th>When</th><th>From</th><th>What went wrong</th><th>Version</th><th></th></tr>` + data.map((r) =>
+    `<tr><td>${esc(new Date(r.created_at).toLocaleString())}</td><td>${esc(r.email ?? "")}</td><td>${esc(r.message)}</td><td>${esc(r.app_version ?? "")}</td>` +
+    `<td><button class="link" data-id="${esc(r.install_id)}">Show events</button></td></tr>`).join("") + `</table>`;
+  box.querySelectorAll("button").forEach((b) => (b.onclick = () => { $("userOut").innerHTML = ""; showInstall(sb, b.dataset.id); }));
 }
 
 async function showInstall(sb, id) {

@@ -9,6 +9,8 @@ import UIKit
 /// - Events wait in a small queue and go out in batches: when 20 are waiting, when the app goes to the
 ///   background, and at the next launch. There are no timers, so it costs no battery while the app is idle.
 /// - People can turn it off (`isEnabled = false`); the queue is then emptied and nothing more is sent.
+/// - Events are never linked to an account. Only when someone sends a bug report (`sendBugReport`) is their
+///   install ID linked to their account, so you can look at what happened around that bug.
 ///
 /// ```swift
 /// Tracker.shared.configure(.init(supabaseURL: url, apiKey: publishableKey))
@@ -23,8 +25,7 @@ public final class Tracker {
         public var supabaseURL: URL
         /// The project's publishable (anon) key. It is public by design; never put a service role key in an app.
         public var apiKey: String
-        /// Returns the signed-in person's access token, if any. When given, the server links this install's random ID
-        /// to the account in a locked table only the project's admins can read (for looking into one person's bug).
+        /// Returns the signed-in person's access token. Used only by `sendBugReport`; events never carry it.
         public var accessToken: (@MainActor () async -> String?)?
         /// Send once this many events are waiting.
         public var batchSize = 20
@@ -32,6 +33,8 @@ public final class Tracker {
         public var appVersion: String?
         /// The database function that receives batches (see supabase/schema.sql).
         public var function = "tracking_send"
+        /// The database function that receives bug reports.
+        public var bugReportFunction = "tracking_bug_report"
 
         public init(supabaseURL: URL, apiKey: String, accessToken: (@MainActor () async -> String?)? = nil) {
             self.supabaseURL = supabaseURL
@@ -145,12 +148,47 @@ public final class Tracker {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(config.apiKey, forHTTPHeaderField: "apikey")
-        let token = await config.accessToken?() ?? config.apiKey
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        // Always the public key: events stay anonymous even when someone is signed in.
+        req.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
         req.httpBody = try Self.body(batch, install: installID, appVersion: config.appVersion ?? Self.bundleVersion, os: Self.osName)
         let (_, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
+        }
+    }
+
+    public enum BugReportError: LocalizedError {
+        case notConfigured, signedOut, failed(String)
+        public var errorDescription: String? {
+            switch self {
+            case .notConfigured: "Tracking isn't set up."
+            case .signedOut: "Sign in to send a bug report."
+            case .failed(let why): why
+            }
+        }
+    }
+
+    /// Sends a bug report from the signed-in person. This is the only thing that links this install's events to their
+    /// account, so the app's makers can look at what happened around the bug. Waiting events are sent first, so the
+    /// trail is complete. Works even when usage sharing is off (the report is the person's own choice); in that case
+    /// there is simply no trail to look at.
+    public func sendBugReport(_ message: String) async throws {
+        guard let config else { throw BugReportError.notConfigured }
+        guard let token = await config.accessToken?() else { throw BugReportError.signedOut }
+        await flush()
+        var req = URLRequest(url: config.supabaseURL.appending(path: "rest/v1/rpc/\(config.bugReportFunction)"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(config.apiKey, forHTTPHeaderField: "apikey")
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "install": installID.uuidString.lowercased(), "message": String(message.prefix(2000)),
+            "app_version": config.appVersion ?? Self.bundleVersion, "os": Self.osName,
+        ])
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let why = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String
+            throw BugReportError.failed(why ?? "The report didn't go through. Please try again.")
         }
     }
 

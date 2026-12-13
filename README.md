@@ -9,7 +9,7 @@ It has three parts:
 | --- | --- |
 | [`Sources/AppTracking`](Sources/AppTracking) | A small Swift package (iOS 16+, macOS 13+) that your app uses to send events. |
 | [`supabase/schema.sql`](supabase/schema.sql) | The tables and database functions. Run it once in your project. |
-| [`dashboard/index.html`](dashboard/index.html) | A one-file dashboard: people per day, what they do, screens, load times, versions, and a lookup for one person's bug report. |
+| [`dashboard/index.html`](dashboard/index.html) | A one-file dashboard: people per day, what they do, screens, load times, versions, and the bug reports people sent, each with what happened before it. |
 
 Made for [Game Night Sync](https://gamenightsync.com). MIT licensed; use it in your own apps.
 
@@ -17,9 +17,10 @@ Made for [Game Night Sync](https://gamenightsync.com). MIT licensed; use it in y
 
 - **Random IDs, not people.** Each install gets a random ID. Events carry an event name, a screen, an optional number
   (like a load time in milliseconds) and a few short details. Never names, emails, locations or device identifiers.
-- **One locked link, for bug reports.** If someone is signed in, the server notes which account that random ID belongs to,
-  in a table nobody can read through the API. Only the dashboard's admins can use it, through one function, to look
-  into a specific person's bug.
+- **Never linked to an account, unless someone asks for help.** Events always go out under the random ID only, even when
+  someone is signed in. When a person taps "Send a bug report", that report (and only that) links their random ID to
+  their account, so the dashboard's admins can see what happened before the bug. Installs that never sent a report
+  can't be looked up at all.
 - **Off switch.** `Tracker.shared.isEnabled = false` empties the queue and stops sending. Put a switch in your settings.
 - **Battery friendly.** No timers. Events go out in batches of 20, when the app goes to the background, and at launch.
 - **Nothing to share.** The data stays in your database. There is no server of ours in the middle.
@@ -41,11 +42,14 @@ Made for [Game Night Sync](https://gamenightsync.com). MIT licensed; use it in y
    Tracker.shared.configure(.init(
        supabaseURL: URL(string: "https://YOUR-PROJECT.supabase.co")!,
        apiKey: "sb_publishable_YOUR_KEY",                // public by design; never a service role key
-       accessToken: { await myAuth.currentAccessToken() } // optional: links installs to accounts for bug lookups
+       accessToken: { await myAuth.currentAccessToken() } // used only when someone sends a bug report
    ))
 
    Tracker.shared.track("tab_open", screen: "home")
    Tracker.shared.trackDuration("screen_ready", screen: "home", since: openedAt)
+
+   // From a "Send a bug report" screen, for a signed-in person:
+   try await Tracker.shared.sendBugReport("The Plays tab stays empty after I log a play")
    ```
 
    Event names are `lower_snake_case`, up to 48 characters. Two names get special treatment on the dashboard:
@@ -66,5 +70,6 @@ Made for [Game Night Sync](https://gamenightsync.com). MIT licensed; use it in y
 ## Your privacy policy
 
 Say plainly what you collect. A starting point is in [PRIVACY-TEMPLATE.md](PRIVACY-TEMPLATE.md).
-On the App Store, declare "Product Interaction" and "Performance Data" as collected, not linked to identity
-except for bug lookups, and not used for tracking.
+On the App Store, declare "Product Interaction" and "Performance Data" as collected, not linked to you and not used
+for tracking. If you offer bug reports, also declare "Other Diagnostic Data" (the report and the events before it)
+as linked to you, since the person sends it with their account.
