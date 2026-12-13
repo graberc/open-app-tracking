@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>App usage</title>
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e4e2dc; --bar:#3d6fb6; --bar2:#a9c1e3; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141416; --card:#1f1f22; --ink:#f2f2f4; --muted:#9a9aa2; --line:#333338; --bar:#7aa6e8; --bar2:#3b5378; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 -apple-system, system-ui, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 1000px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 24px; margin: 0 0 4px; } h2 { font-size: 16px; margin: 0 0 10px; }
+  .muted { color: var(--muted); } .small { font-size: 13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-top:16px; }
+  .grid { display:grid; gap:16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .tiles { display:grid; gap:12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .tile b { display:block; font-size:28px; font-variant-numeric: tabular-nums; }
+  table { width:100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); vertical-align: top; }
+  th { font-weight:600; color:var(--muted); font-size:13px; } td.n, th.n { text-align:right; }
+  input, select, button { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+  button { background: var(--ink); color: var(--bg); border-color: var(--ink); cursor: pointer; }
+  button.link { background: none; color: var(--bar); border: none; padding: 0; }
+  form { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .err { color: #c0392b; } [hidden] { display:none !important; }
+  svg text { fill: var(--muted); font-size: 11px; }
+  .bar { fill: var(--bar); } .bar:hover { fill: var(--bar2); }
+  code { font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>App usage</h1>
+  <p class="muted small">Counts from your own Supabase project. Nobody outside your project sees this data.</p>
+
+  <section id="setup" class="card" hidden>
+    <h2>Connect your project</h2>
+    <p class="small muted">Your Supabase project URL and its publishable key (Project Settings, API). Both are public by design; they are kept in this browser only. Or copy <code>config.example.js</code> to <code>config.js</code>.</p>
+    <form id="setupForm">
+      <input id="cfgUrl" placeholder="https://xxxx.supabase.co" size="34" required>
+      <input id="cfgKey" placeholder="sb_publishable_..." size="34" required>
+      <button>Save</button>
+    </form>
+  </section>
+
+  <section id="signin" class="card" hidden>
+    <h2>Sign in</h2>
+    <p class="small muted">Use the email of an account listed in <code>tracking.admins</code>. You get a code by email.</p>
+    <form id="emailForm"><input id="email" type="email" placeholder="you@example.com" size="30" required><button>Send code</button></form>
+    <form id="codeForm" hidden style="margin-top:8px"><input id="code" inputmode="numeric" placeholder="Code from the email" size="16" required><button>Sign in</button></form>
+    <p id="signinMsg" class="small"></p>
+  </section>
+
+  <section id="dash" hidden>
+    <form id="rangeForm" style="margin-top:8px">
+      <label class="small muted">Period</label>
+      <select id="days"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option></select>
+      <span class="small muted" id="who"></span>
+      <button type="button" class="link" id="signOut">Sign out</button>
+    </form>
+    <div class="card tiles" id="tiles"></div>
+    <div class="card"><h2>People using the app each day</h2><p class="small muted">Distinct installs per day (each install has a random ID).</p><div id="daily"></div></div>
+    <div class="grid">
+      <div class="card"><h2>What people do</h2><table id="events"></table></div>
+      <div class="card"><h2>Screens opened</h2><table id="screens"></table></div>
+    </div>
+    <div class="grid">
+      <div class="card"><h2>Load times</h2><p class="small muted">Milliseconds. Half of loads are faster than the middle value; 9 in 10 are faster than the slow value.</p><table id="timings"></table></div>
+      <div class="card"><h2>App versions</h2><table id="versions"></table></div>
+    </div>
+    <div class="card">
+      <h2>Look into one person's bug</h2>
+      <p class="small muted">Only for a bug report from that person. Finds the installs their account used, then that install's events.</p>
+      <form id="userForm"><input id="userEmail" type="email" placeholder="their account email" size="30" required><button>Find</button></form>
+      <div id="userOut" style="margin-top:10px"></div>
+    </div>
+    <p id="dashMsg" class="small err"></p>
+  </section>
+</main>
+
+<script src="config.js" onerror="void 0"></script>
+<script type="module">
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+const num = (n) => Number(n ?? 0).toLocaleString();
+
+const saved = JSON.parse(localStorage.getItem("tracking-config") || "null");
+const cfg = window.TRACKING_CONFIG || saved;
+if (!cfg) {
+  $("setup").hidden = false;
+  $("setupForm").onsubmit = (e) => {
+    e.preventDefault();
+    localStorage.setItem("tracking-config", JSON.stringify({ url: $("cfgUrl").value.trim(), key: $("cfgKey").value.trim() }));
+    location.reload();
+  };
+} else {
+  start(createClient(cfg.url, cfg.key));
+}
+
+async function start(sb) {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return showSignIn(sb);
+  $("who").textContent = session.user.email ? `Signed in as ${session.user.email}` : "";
+  $("signOut").onclick = async () => { await sb.auth.signOut(); location.reload(); };
+  $("dash").hidden = false;
+  $("days").onchange = () => load(sb);
+  $("userForm").onsubmit = (e) => { e.preventDefault(); findUser(sb); };
+  load(sb);
+}
+
+function showSignIn(sb) {
+  $("signin").hidden = false;
+  $("emailForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const { error } = await sb.auth.signInWithOtp({ email: $("email").value.trim(), options: { shouldCreateUser: false } });
+    $("signinMsg").textContent = error ? error.message : "Check your email for the code.";
+    if (!error) $("codeForm").hidden = false;
+  };
+  $("codeForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const { error } = await sb.auth.verifyOtp({ email: $("email").value.trim(), token: $("code").value.trim(), type: "email" });
+    if (error) $("signinMsg").textContent = error.message; else location.reload();
+  };
+}
+
+async function load(sb) {
+  $("dashMsg").textContent = "";
+  const { data, error } = await sb.rpc("tracking_summary", { days: Number($("days").value) });
+  if (error) { $("dashMsg").textContent = error.message === "not allowed" ? "This account is not in tracking.admins." : error.message; return; }
+  const d = data;
+  const share = d.installs ? Math.round(100 * d.signed_in_installs / d.installs) : 0;
+  $("tiles").innerHTML = [
+    ["Installs", num(d.installs)], ["Events", num(d.events)],
+    ["Signed in", `${share}%`], ["Busiest day", num(Math.max(0, ...d.daily.map((x) => x.installs)))],
+  ].map(([k, v]) => `<div class="tile"><span class="small muted">${k}</span><b>${v}</b></div>`).join("");
+  $("daily").innerHTML = bars(d.daily);
+  $("events").innerHTML = rows(["Event", "Times", "Installs"], d.top_events.map((x) => [x.name, x.count, x.installs]));
+  $("screens").innerHTML = rows(["Screen", "Opened", "Installs"], d.screens.filter((x) => x.opens > 0).map((x) => [x.screen, x.opens, x.installs]));
+  $("timings").innerHTML = rows(["What", "Screen", "Loads", "Middle", "Slow"], d.timings.map((x) => [x.name, x.screen, x.n, x.p50, x.p90]));
+  $("versions").innerHTML = rows(["Version", "Installs"], d.versions.map((x) => [x.app_version, x.installs]));
+}
+
+function rows(head, body) {
+  if (!body.length) return `<tr><td class="muted small">Nothing yet.</td></tr>`;
+  const cell = (v, i) => (typeof v === "number" ? `<td class="n">${num(v)}</td>` : `<td>${esc(v)}</td>`);
+  return `<tr>${head.map((h, i) => `<th class="${i ? "n" : ""}">${h}</th>`).join("")}</tr>` +
+    body.map((r) => `<tr>${r.map(cell).join("")}</tr>`).join("");
+}
+
+function bars(daily) {
+  if (!daily.length) return `<p class="muted small">Nothing yet.</p>`;
+  const w = 900, h = 160, pad = 24, max = Math.max(...daily.map((x) => x.installs), 1);
+  const bw = (w - pad) / daily.length;
+  const rects = daily.map((x, i) => {
+    const bh = (h - 30) * x.installs / max;
+    return `<rect class="bar" x="${pad + i * bw + 1}" y="${h - 18 - bh}" width="${Math.max(1, bw - 2)}" height="${bh}" rx="2"><title>${esc(x.day)}: ${x.installs} installs, ${x.events} events</title></rect>`;
+  }).join("");
+  const first = daily[0].day, last = daily[daily.length - 1].day;
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="Installs per day">
+    <text x="0" y="12">${max}</text><text x="0" y="${h - 20}">0</text>${rects}
+    <text x="${pad}" y="${h - 4}">${esc(first)}</text><text x="${w}" y="${h - 4}" text-anchor="end">${esc(last)}</text></svg>`;
+}
+
+async function findUser(sb) {
+  const out = $("userOut");
+  out.innerHTML = "";
+  const { data, error } = await sb.rpc("tracking_installs_for_user", { email: $("userEmail").value.trim() });
+  if (error) { out.innerHTML = `<p class="err small">${esc(error.message)}</p>`; return; }
+  if (!data.length) { out.innerHTML = `<p class="muted small">No installs linked to that account (they may not have signed in on the app, or turned off usage data).</p>`; return; }
+  out.innerHTML = `<table>${rows(["Install", "Last seen", "Events"], [])}</table>`;
+  const t = out.querySelector("table");
+  t.innerHTML = `<tr><th>Install</th><th>Last seen</th><th class="n">Events</th><th></th></tr>` + data.map((r) =>
+    `<tr><td><code>${esc(r.install_id.slice(0, 8))}</code></td><td>${esc(r.last_seen ? new Date(r.last_seen).toLocaleString() : "")}</td><td class="n">${num(r.events)}</td><td><button class="link" data-id="${esc(r.install_id)}">Show events</button></td></tr>`).join("");
+  t.querySelectorAll("button").forEach((b) => (b.onclick = () => showInstall(sb, b.dataset.id)));
+}
+
+async function showInstall(sb, id) {
+  const { data, error } = await sb.rpc("tracking_install_events", { install: id, max_rows: 300 });
+  const box = document.createElement("div");
+  box.style.marginTop = "12px";
+  if (error) box.innerHTML = `<p class="err small">${esc(error.message)}</p>`;
+  else box.innerHTML = `<table>${rows(["When", "Event", "Screen", "Value", "Details", "Version"],
+    data.map((e) => [new Date(e.happened_at).toLocaleString(), e.name, e.screen ?? "", e.value == null ? "" : String(e.value),
+      Object.entries(e.props || {}).map(([k, v]) => `${k}=${v}`).join(" "), e.app_version ?? ""]))}</table>`;
+  $("userOut").appendChild(box);
+}
+</script>
+</body>
+</html>

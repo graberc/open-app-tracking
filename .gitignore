@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+*.xcodeproj/
+dashboard/config.js
+.DS_Store
