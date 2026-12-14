@@ -35,6 +35,13 @@ final class TrackerTests: XCTestCase {
         XCTAssertEqual(events.first?["screen"] as? String, "home")
     }
 
+    func testOffUntilTurnedOn() {
+        let t = makeTracker()
+        XCTAssertFalse(t.isEnabled)
+        t.isEnabled = true
+        XCTAssertTrue(t.isEnabled)
+    }
+
     func testTurningOffStopsTracking() {
         let t = makeTracker()
         t.isEnabled = false

@@ -21,7 +21,11 @@ Made for [Game Night Sync](https://gamenightsync.com). MIT licensed; use it in y
   someone is signed in. When a person taps "Send a bug report", that report (and only that) links their random ID to
   their account, so the dashboard's admins can see what happened before the bug. Installs that never sent a report
   can't be looked up at all.
-- **Off switch.** `Tracker.shared.isEnabled = false` empties the queue and stops sending. Put a switch in your settings.
+- **Off until people say yes.** Nothing is recorded or sent until the person turns on `Tracker.shared.isEnabled`.
+  Put a "Share usage data" switch where people sign up and in your settings. Turning it off again empties the queue
+  and stops sending.
+- **Only to improve the app.** The data is for making your app better, never for ads, and never shared with or sold
+  to third parties.
 - **Battery friendly.** No timers. Events go out in batches of 20, when the app goes to the background, and at launch.
 - **Nothing to share.** The data stays in your database. There is no server of ours in the middle.
 

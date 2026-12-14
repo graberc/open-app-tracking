@@ -8,7 +8,7 @@ import UIKit
 /// - Each install gets a random ID. Events never carry names, emails or other personal details.
 /// - Events wait in a small queue and go out in batches: when 20 are waiting, when the app goes to the
 ///   background, and at the next launch. There are no timers, so it costs no battery while the app is idle.
-/// - People can turn it off (`isEnabled = false`); the queue is then emptied and nothing more is sent.
+/// - Off until the person turns it on (`isEnabled = true`). Turning it off empties the queue and nothing more is sent.
 /// - Events are never linked to an account. Only when someone sends a bug report (`sendBugReport`) is their
 ///   install ID linked to their account, so you can look at what happened around that bug.
 ///
@@ -72,9 +72,9 @@ public final class Tracker {
         }
     }
 
-    /// Whether usage data is shared. On by default; show a switch for it in your settings.
+    /// Whether usage data is shared. Off until the person turns it on (opt-in); show a switch for it in your settings.
     public var isEnabled: Bool {
-        get { defaults.object(forKey: "AppTracking.enabled") as? Bool ?? true }
+        get { defaults.object(forKey: "AppTracking.enabled") as? Bool ?? false }
         set {
             defaults.set(newValue, forKey: "AppTracking.enabled")
             if !newValue { queue.removeAll(); persist() }
